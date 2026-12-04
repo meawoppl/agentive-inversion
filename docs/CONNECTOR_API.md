@@ -358,9 +358,9 @@ advertises endpoint availability, not that a particular Google account has conse
   drives rather than reporting exhaustive coverage. Search is not a stable snapshot.
 - Responses use `Cache-Control: no-store`. This route never downloads, edits,
   shares, or persists file contents. Google Docs contents remain available through
-  `/documents/{id}`; PDF/Sheets content export is not implemented here.
+  `/documents/{id}`; binary downloads use the content endpoint below; Sheets/Slides export is not implemented.
 
-OAuth adds `https://www.googleapis.com/auth/drive.metadata.readonly`. Existing
+OAuth requests `https://www.googleapis.com/auth/drive.readonly` (replacing metadata-only access). Existing
 accounts must reconnect on the hosted site and consent; enable Google Drive API in
 that OAuth project. Docs-only permission cannot list Drive. A 403 explains the
 consent/API/access checks; it is not an empty search result. Only items accessible
@@ -412,3 +412,44 @@ sources enter review; legacy decisions remain unchanged. Account scope, archive
 state, active leases, read backoff, and connector action history remain protected.
 This does not approve any provider effect. Ordinary scheduled selection must omit
 this field. Requests are logged with the claim, connection, source IDs and reason.
+
+
+### Download Drive file contents
+
+`GET /api/v1/drive/files/{id}/content?account_id=UUID` requires `sources:read`
+and delegation for the selected account. `capabilities.drive_download` advertises
+endpoint support, not consent by any particular Google account.
+
+This downloads stored binary files (PDF, XLSX, images, etc.) using Drive `files.get`
+with `alt=media`. It checks `capabilities.canDownload` first and respects owner and
+Workspace restrictions. Native Docs/Sheets/Slides, folders, and shortcuts are rejected;
+use `/documents/{id}` for Docs or resolve a shortcut's target ID explicitly.
+No writes, sharing changes, or abuse-download overrides are performed.
+
+Existing metadata-only accounts must reconnect through the hosted site's normal
+Google login/consent flow and grant Drive read-only content access. Enabling the
+Drive API alone does not grant this permission. The OAuth project's consent screen
+may also need the restricted `drive.readonly` scope configured/verified for its
+publishing audience. `drive.file` would not provide access to arbitrary existing
+files discovered by this connector. Google credentials remain on the hosted service.
+Insufficient scope returns a 403 with reconnect guidance; disabled APIs and denied
+file access retain distinct allowlisted Google diagnostics.
+
+Responses are `application/octet-stream`, `Content-Disposition: attachment` with a
+sanitized filename, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`.
+Downloads are capped at 64 MiB; provider requests have a 30-second timeout, including
+body reads. Limits apply to both declared sizes and actual streamed bytes. If the
+provider fails or exceeds the limit after headers are sent, the body stream fails:
+clients MUST discard partial files and only publish output after a clean EOF.
+Redirects are not followed and provider response headers/cookies are not forwarded.
+
+Example using the agent credential already saved by `agentive connect`:
+
+```sh
+python3 scripts/download-drive-file.py --account-id ACCOUNT_UUID --file-id DRIVE_FILE_ID --output return.pdf
+```
+
+The helper writes a private temporary file, checks length/limits, then atomically
+renames it to the requested output. It does not print credentials or document bodies.
+References: [Google download guidance](https://developers.google.com/workspace/drive/api/guides/manage-downloads),
+[Drive OAuth scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).

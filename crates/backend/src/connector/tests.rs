@@ -373,8 +373,47 @@ async fn connector_database_contract() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // Missing content scope must fail before token refresh or provider access.
+    let mut c = pool.get().await.unwrap();
+    sql_query(
+        "UPDATE connector_connections SET scopes=array_remove(scopes,'sources:read') WHERE id=$1",
+    )
+    .bind::<SqlUuid, _>(cid)
+    .execute(&mut c)
+    .await
+    .unwrap();
+    drop(c);
+    let (status, body) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/drive/files/file/content?account_id={account}"),
+        Some(&agent),
+        None,
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.to_string().contains("sources:read"));
+    let mut c = pool.get().await.unwrap();
+    sql_query(
+        "UPDATE connector_connections SET scopes=array_append(scopes,'sources:read') WHERE id=$1",
+    )
+    .bind::<SqlUuid, _>(cid)
+    .execute(&mut c)
+    .await
+    .unwrap();
+    drop(c);
     // Docs authorization is checked before touching Google or refreshing tokens.
     for (path, expected) in [
+        (
+            format!("/api/v1/drive/files/file/content?account_id={other}"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("/api/v1/drive/files/bad.id/content?account_id={account}"),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             format!("/api/v1/documents/example?account_id={other}"),
             StatusCode::FORBIDDEN,
@@ -404,7 +443,7 @@ async fn connector_database_contract() {
         .any(|scope| scope == super::documents::DOCS_SCOPE));
     assert!(query["scope"]
         .split_whitespace()
-        .any(|scope| scope == super::drive::DRIVE_SCOPE));
+        .any(|scope| scope == "https://www.googleapis.com/auth/drive.readonly"));
     assert_eq!(query["include_granted_scopes"], "true");
     assert_eq!(query["prompt"], "consent");
 

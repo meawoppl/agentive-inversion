@@ -13,7 +13,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-pub(crate) const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
+pub(crate) const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.readonly";
 const FIELDS: &str = "nextPageToken,incompleteSearch,files(id,name,mimeType,description,webViewLink,createdTime,modifiedTime,size,parents,driveId,trashed,owners(displayName,emailAddress),shortcutDetails(targetId,targetMimeType))";
 
 #[derive(Deserialize)]

@@ -25,7 +25,7 @@ pub(super) struct DocumentQuery {
     account_id: Uuid,
 }
 
-fn validate_document_id(id: &str) -> ApiResult<()> {
+pub(super) fn validate_document_id(id: &str) -> ApiResult<()> {
     if id.is_empty()
         || id.len() > 256
         || !id

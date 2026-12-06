@@ -437,9 +437,10 @@ file access retain distinct allowlisted Google diagnostics.
 
 Responses are `application/octet-stream`, `Content-Disposition: attachment` with a
 sanitized filename, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`.
-Downloads are capped at 64 MiB; provider requests have a 30-second timeout, including
-body reads. Limits apply to both declared sizes and actual streamed bytes. If the
-provider fails or exceeds the limit after headers are sent, the body stream fails:
+Downloads have no application file-size cap and stream without buffering the file.
+Provider requests have a 180-second timeout, including body reads. Declared sizes
+are used to detect incomplete downloads, not to reject large files. If the
+provider fails or returns an incomplete body after headers are sent, the stream fails:
 clients MUST discard partial files and only publish output after a clean EOF.
 Redirects are not followed and provider response headers/cookies are not forwarded.
 
@@ -453,3 +454,16 @@ The helper writes a private temporary file, checks length/limits, then atomicall
 renames it to the requested output. It does not print credentials or document bodies.
 References: [Google download guidance](https://developers.google.com/workspace/drive/api/guides/manage-downloads),
 [Drive OAuth scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
+
+
+### Inspect effective Google permissions
+
+`GET /api/v1/accounts/{account_id}/permissions` requires `sources:read` and an
+explicit grant for that account. It refreshes that account's token and reports
+Google's returned scope list, never access/refresh tokens or client secrets.
+`scopes_known: false` means the refresh response omitted scope information; do
+not infer missing permissions from an unknown result. `drive_content_access` is
+`all_files`, `selected_files`, `none`, or `unknown`. Broad scope does not override
+file owner restrictions or Workspace policy. Gmail sync success is not a Drive
+permission check. Reconnect only the affected account when required grants are
+absent; the current login flow requests `drive.readonly`.

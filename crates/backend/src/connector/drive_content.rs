@@ -1,7 +1,7 @@
-//! Bounded, account-delegated downloads. Google tokens and file bodies stay out of logs.
+//! Streaming, account-delegated downloads. Google tokens and file bodies stay out of logs.
 use super::{
     auth::Principal,
-    documents::{read_client, validate_document_id},
+    documents::{read_client_with_timeout, validate_document_id},
 };
 use crate::{
     error::{ApiError, ApiResult},
@@ -17,7 +17,6 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const METADATA_LIMIT: usize = 16 * 1024;
 const GOOGLE_FILES: &str = "https://www.googleapis.com/drive/v3/files";
 
@@ -49,7 +48,9 @@ pub(super) async fn get(
         p.scope("sources:read")?;
         p.account(q.account_id)?;
         validate_document_id(&id)?;
-        let (client, token) = read_client(&state, q.account_id).await?;
+        let (client, token) =
+            read_client_with_timeout(&state, q.account_id, std::time::Duration::from_secs(180))
+                .await?;
         download(
             &client,
             &token.access_token,
@@ -57,7 +58,6 @@ pub(super) async fn get(
             &id,
             q.account_id,
             &state.auth_config.google_client_id,
-            MAX_BYTES,
         )
         .await
     }
@@ -104,7 +104,6 @@ async fn download(
     id: &str,
     account: Uuid,
     client_id: &str,
-    max_bytes: u64,
 ) -> ApiResult<Response> {
     let url = format!("{base}/{id}");
     let mut meta = check(
@@ -145,9 +144,6 @@ async fn download(
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| ApiError::Conflict("Google Drive returned an invalid file size".into()))?;
-    if size.is_some_and(|n| n > max_bytes) {
-        return Err(too_large());
-    }
     let response = check(
         client
             .get(&url)
@@ -160,10 +156,7 @@ async fn download(
         client_id,
     )
     .await?;
-    if response.content_length().is_some_and(|n| n > max_bytes) {
-        return Err(too_large());
-    }
-    let expected = response.content_length();
+    let expected = response.content_length().or(size);
     let stream =
         futures::stream::try_unfold((response, 0u64), move |(mut response, count)| async move {
             let chunk = response
@@ -171,11 +164,10 @@ async fn download(
                 .await
                 .map_err(|_| std::io::Error::other("Drive download interrupted"))?;
             match chunk {
-                Some(chunk) if count + chunk.len() as u64 <= max_bytes => {
+                Some(chunk) => {
                     let count = count + chunk.len() as u64;
                     Ok(Some((chunk, (response, count))))
                 }
-                Some(_) => Err(std::io::Error::other("Drive download exceeded size limit")),
                 None if expected.is_some_and(|n| n != count) => {
                     Err(std::io::Error::other("Drive download incomplete"))
                 }
@@ -199,9 +191,6 @@ async fn download(
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(n));
     }
     Ok(result)
-}
-fn too_large() -> ApiError {
-    ApiError::bad_request("Drive download exceeds the 64 MiB file limit")
 }
 fn disposition(name: &str) -> HeaderValue {
     let safe: String = name
@@ -246,7 +235,7 @@ mod tests {
                             .into_response();
                     }
                     if q.get("alt").map(String::as_str) == Some("media") {
-                        // Unknown-length body exercises the streaming limit, not just Content-Length.
+                        // Unknown-length body exercises streaming without buffering.
                         Body::from_stream(futures::stream::iter(vec![Ok::<_, std::io::Error>(
                             content,
                         )]))
@@ -269,7 +258,6 @@ mod tests {
         meta: serde_json::Value,
         status: u16,
         content: Vec<u8>,
-        limit: u64,
     ) -> (ApiResult<Response>, tokio::task::JoinHandle<()>) {
         let (base, task) = provider(meta, status, content).await;
         let client = reqwest::Client::builder()
@@ -285,7 +273,6 @@ mod tests {
                 "file",
                 Uuid::nil(),
                 "public.apps.googleusercontent.com",
-                limit,
             )
             .await,
             task,
@@ -294,7 +281,7 @@ mod tests {
     #[tokio::test]
     async fn streams_binary_without_corruption_and_sanitizes_headers() {
         let data = vec![0, 255, 128, 10, 13, 37, 80, 68, 70];
-        let (r, t) = request(metadata(), 200, data.clone(), 1024).await;
+        let (r, t) = request(metadata(), 200, data.clone()).await;
         let r = r.unwrap();
         assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
@@ -315,25 +302,27 @@ mod tests {
         t.abort();
     }
     #[tokio::test]
-    async fn checks_restrictions_native_files_and_declared_size() {
+    async fn checks_restrictions_native_files_and_invalid_size() {
         for (field, value) in [
             ("capabilities", serde_json::json!({"canDownload":false})),
             (
                 "mimeType",
                 serde_json::json!("application/vnd.google-apps.spreadsheet"),
             ),
-            ("size", serde_json::json!("1025")),
+            ("size", serde_json::json!("invalid")),
         ] {
             let mut m = metadata();
             m[field] = value;
-            let (r, t) = request(m, 200, vec![], 1024).await;
+            let (r, t) = request(m, 200, vec![]).await;
             assert!(r.is_err());
             t.abort();
         }
     }
     #[tokio::test]
-    async fn rejects_oversized_stream_even_without_length() {
-        let (r, t) = request(metadata(), 200, vec![7; 1025], 1024).await;
+    async fn rejects_incomplete_stream_using_metadata_size() {
+        let mut meta = metadata();
+        meta["size"] = serde_json::json!("2048");
+        let (r, t) = request(meta, 200, vec![7; 1025]).await;
         assert!(axum::body::to_bytes(r.unwrap().into_body(), 4096)
             .await
             .is_err());
@@ -341,14 +330,13 @@ mod tests {
     }
     #[tokio::test]
     async fn media_failures_and_timeouts_are_not_successful_downloads() {
-        for mode in ["denied", "oversized", "timeout"] {
+        for mode in ["denied", "timeout"] {
             let app = Router::new().route("/file", get(move |Query(q): Query<HashMap<String, String>>| async move {
                 if !q.contains_key("alt") {
                     return axum::Json(metadata()).into_response();
                 }
                 match mode {
                     "denied" => (axum::http::StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"error":{"errors":[{"reason":"insufficientPermissions"}]}}))).into_response(),
-                    "oversized" => vec![0u8; 1025].into_response(),
                     _ => Body::from_stream(futures::stream::once(async {
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         Ok::<_, std::io::Error>(vec![1u8])
@@ -362,16 +350,7 @@ mod tests {
                 .timeout(std::time::Duration::from_millis(200))
                 .build()
                 .unwrap();
-            let result = download(
-                &client,
-                "test-token",
-                &base,
-                "file",
-                Uuid::nil(),
-                "test",
-                1024,
-            )
-            .await;
+            let result = download(&client, "test-token", &base, "file", Uuid::nil(), "test").await;
             if mode == "timeout" {
                 // A timeout before headers or while streaming must fail, never yield a complete file.
                 if let Ok(response) = result {
@@ -386,10 +365,56 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn streams_past_old_caps_with_and_without_declared_size() {
+        use futures::StreamExt;
+        const CHUNKS: u64 = 129;
+        const CHUNK: usize = 1024 * 1024;
+        for declared in [false, true] {
+            let app = Router::new().route(
+                "/file",
+                get(move |Query(q): Query<HashMap<String, String>>| async move {
+                    if !q.contains_key("alt") {
+                        let mut meta = metadata();
+                        if declared {
+                            meta["size"] = serde_json::json!((CHUNKS * CHUNK as u64).to_string());
+                        }
+                        return axum::Json(meta).into_response();
+                    }
+                    Body::from_stream(futures::stream::iter(
+                        (0..CHUNKS).map(|_| Ok::<_, std::io::Error>(vec![42u8; CHUNK])),
+                    ))
+                    .into_response()
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let response = download(
+                &reqwest::Client::new(),
+                "test",
+                &base,
+                "file",
+                Uuid::nil(),
+                "test",
+            )
+            .await
+            .unwrap();
+            let mut stream = response.into_body().into_data_stream();
+            let mut count = 0u64;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.unwrap();
+                assert!(chunk.iter().all(|b| *b == 42));
+                count += chunk.len() as u64;
+            }
+            assert_eq!(count, CHUNKS * CHUNK as u64);
+            task.abort();
+        }
+    }
+    #[tokio::test]
     async fn provider_errors_do_not_expose_response_body() {
         for status in [403, 404, 429, 500, 302] {
             let m = serde_json::json!({"error":{"message":"SECRET", "errors":[{"reason":"insufficientPermissions"}]}});
-            let (r, t) = request(m, status, vec![], 1024).await;
+            let (r, t) = request(m, status, vec![]).await;
             let e = r.unwrap_err().to_string();
             assert!(!e.contains("SECRET"));
             if status == 403 {

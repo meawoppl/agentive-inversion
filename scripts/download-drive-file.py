@@ -40,7 +40,7 @@ def main():
     )
     temp = None
     try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=120) as response:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=210) as response:
             if response.headers.get_content_type() != 'application/octet-stream':
                 raise ValueError('Unexpected response type; no file saved')
             expected = response.headers.get('Content-Length')
@@ -49,8 +49,6 @@ def main():
                 count = 0
                 while chunk := response.read(65536):
                     count += len(chunk)
-                    if count > 64 * 1024 * 1024:
-                        raise ValueError('Download exceeds 64 MiB')
                     output.write(chunk)
                 if expected is not None and count != int(expected):
                     raise ValueError('Incomplete download; no file saved')

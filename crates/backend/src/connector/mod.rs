@@ -8,6 +8,7 @@ pub(crate) mod drive;
 mod drive_content;
 pub(crate) mod events;
 mod google_errors;
+mod google_permissions;
 mod models;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/capabilities", get(capabilities))
         .route("/events", get(events::subscribe))
         .route("/accounts", get(accounts))
+        .route("/accounts/:id/permissions", get(google_permissions::get))
         .route("/pairings/:id", get(auth::info))
         .route("/pairings/:id/approve", post(auth::approve))
         .route("/connections", get(auth::connections))

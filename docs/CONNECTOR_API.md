@@ -437,9 +437,10 @@ file access retain distinct allowlisted Google diagnostics.
 
 Responses are `application/octet-stream`, `Content-Disposition: attachment` with a
 sanitized filename, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`.
-Downloads are capped at 128 MiB; download provider requests have a 180-second timeout, including
-body reads. Limits apply to both declared sizes and actual streamed bytes. If the
-provider fails or exceeds the limit after headers are sent, the body stream fails:
+Downloads have no application file-size cap and stream without buffering the file.
+Provider requests have a 180-second timeout, including body reads. Declared sizes
+are used to detect incomplete downloads, not to reject large files. If the
+provider fails or returns an incomplete body after headers are sent, the stream fails:
 clients MUST discard partial files and only publish output after a clean EOF.
 Redirects are not followed and provider response headers/cookies are not forwarded.
 

@@ -49,8 +49,6 @@ def main():
                 count = 0
                 while chunk := response.read(65536):
                     count += len(chunk)
-                    if count > 128 * 1024 * 1024:
-                        raise ValueError('Download exceeds 128 MiB')
                     output.write(chunk)
                 if expected is not None and count != int(expected):
                     raise ValueError('Incomplete download; no file saved')

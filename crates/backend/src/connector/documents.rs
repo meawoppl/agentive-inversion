@@ -17,6 +17,8 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 pub(super) struct AccessToken {
     pub(super) access_token: String,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
 }
 
 pub(crate) const DOCS_SCOPE: &str = "https://www.googleapis.com/auth/documents.readonly";
@@ -82,11 +84,19 @@ pub(super) async fn read_client(
     state: &AppState,
     account_id: Uuid,
 ) -> ApiResult<(reqwest::Client, AccessToken)> {
+    read_client_with_timeout(state, account_id, std::time::Duration::from_secs(30)).await
+}
+
+pub(super) async fn read_client_with_timeout(
+    state: &AppState,
+    account_id: Uuid,
+    timeout: std::time::Duration,
+) -> ApiResult<(reqwest::Client, AccessToken)> {
     let mut conn = state.pool.get().await?;
     let account = db::google_accounts::get_by_id(&mut conn, account_id).await?;
     drop(conn);
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(anyhow::Error::from)?;

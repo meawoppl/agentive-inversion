@@ -1,7 +1,7 @@
 //! Bounded, account-delegated downloads. Google tokens and file bodies stay out of logs.
 use super::{
     auth::Principal,
-    documents::{read_client, validate_document_id},
+    documents::{read_client_with_timeout, validate_document_id},
 };
 use crate::{
     error::{ApiError, ApiResult},
@@ -17,7 +17,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const METADATA_LIMIT: usize = 16 * 1024;
 const GOOGLE_FILES: &str = "https://www.googleapis.com/drive/v3/files";
 
@@ -49,7 +49,9 @@ pub(super) async fn get(
         p.scope("sources:read")?;
         p.account(q.account_id)?;
         validate_document_id(&id)?;
-        let (client, token) = read_client(&state, q.account_id).await?;
+        let (client, token) =
+            read_client_with_timeout(&state, q.account_id, std::time::Duration::from_secs(180))
+                .await?;
         download(
             &client,
             &token.access_token,
@@ -201,7 +203,7 @@ async fn download(
     Ok(result)
 }
 fn too_large() -> ApiError {
-    ApiError::bad_request("Drive download exceeds the 64 MiB file limit")
+    ApiError::bad_request("Drive download exceeds the 128 MiB file limit")
 }
 fn disposition(name: &str) -> HeaderValue {
     let safe: String = name

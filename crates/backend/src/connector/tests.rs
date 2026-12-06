@@ -395,6 +395,17 @@ async fn connector_database_contract() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.to_string().contains("sources:read"));
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/accounts/{account}/permissions"),
+        Some(&agent),
+        None,
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let mut c = pool.get().await.unwrap();
     sql_query(
         "UPDATE connector_connections SET scopes=array_append(scopes,'sources:read') WHERE id=$1",
@@ -406,6 +417,10 @@ async fn connector_database_contract() {
     drop(c);
     // Docs authorization is checked before touching Google or refreshing tokens.
     for (path, expected) in [
+        (
+            format!("/api/v1/accounts/{other}/permissions"),
+            StatusCode::FORBIDDEN,
+        ),
         (
             format!("/api/v1/drive/files/file/content?account_id={other}"),
             StatusCode::FORBIDDEN,

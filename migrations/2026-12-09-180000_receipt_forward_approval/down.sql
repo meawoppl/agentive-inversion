@@ -1,0 +1,1 @@
+ALTER TABLE connector_actions DROP COLUMN receipt_forward_approval_json;

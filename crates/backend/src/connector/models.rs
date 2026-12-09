@@ -73,6 +73,8 @@ pub struct ActionRow {
     pub approved_by: Option<String>,
     #[diesel(sql_type=Nullable<Text>)]
     pub autoarchive_json: Option<String>,
+    #[diesel(sql_type=Nullable<Text>)]
+    pub receipt_forward_approval_json: Option<String>,
     #[diesel(sql_type=Nullable<Uuid>)]
     pub approved_connection_id: Option<Id>,
     #[diesel(sql_type=Nullable<Text>)]
@@ -99,6 +101,10 @@ impl TryFrom<ActionRow> for ActionInfo {
             approved_by: r.approved_by,
             auto_archive: r
                 .autoarchive_json
+                .map(|s| serde_json::from_str(&s))
+                .transpose()?,
+            receipt_forward_approval: r
+                .receipt_forward_approval_json
                 .map(|s| serde_json::from_str(&s))
                 .transpose()?,
             forward_to: r.forward_to,

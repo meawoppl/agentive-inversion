@@ -252,7 +252,11 @@ pub(super) async fn tick(state: &AppState) -> anyhow::Result<bool> {
             g.scopes.iter().any(|s| s == "actions:autoarchive")
                 && g.account_ids.contains(&account_id)
         });
-    let authorized = (approval_live || auto_authorized)
+    let receipt_authorized = row.kind == "forward_receipt"
+        && row.receipt_forward_approval_json.is_some()
+        && sql_query("SELECT a.id FROM connector_actions a JOIN connector_connections c ON c.id=a.approved_connection_id JOIN emails e ON e.id=a.email_id WHERE a.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND 'actions:forward_receipts'=ANY(c.scopes) AND e.account_id=ANY(c.account_ids) AND c.owner_email=a.approved_by")
+            .bind::<SqlUuid,_>(row.id).get_result::<IdRow>(&mut c).await.optional()?.is_some();
+    let authorized = (approval_live || auto_authorized || receipt_authorized)
         && grant
             .as_ref()
             .is_some_and(|g| state.auth_config.is_email_allowed(&g.owner_email))
@@ -336,6 +340,16 @@ async fn execute(state: &AppState, row: &ActionRow) -> anyhow::Result<Receipt> {
                     .forward_to
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("Missing approved destination"))?;
+                if let Some(encoded) = &row.receipt_forward_approval_json {
+                    let decision: ReceiptForwardApproval = serde_json::from_str(encoded)?;
+                    let messages = gmail.get_thread(&email.thread_id).await?;
+                    super::receipt_forwards::check_thread(
+                        &decision,
+                        &email.gmail_id,
+                        &messages,
+                        to,
+                    )?;
+                }
                 let sent_id = gmail
                     .forward_with_receipt(&email.gmail_id, to, &account.email, &email.subject)
                     .await?;

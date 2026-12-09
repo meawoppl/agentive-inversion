@@ -23,7 +23,7 @@ repeatable during its ten-minute window; the secret is therefore a credential.
 Do not log it, put it in browser URLs, or commit it.
 
 Website-only connection management: `GET /pairings/{id}`, `POST
-/pairings/{id}/approve` (`account_ids` array), `GET /connections`, `POST
+/pairings/{id}/approve` (`account_ids` array, optional `receipt_forwarding:false`), `GET /connections`, `POST
 /connections/{id}/revoke`. These require a login cookie; mutations also require
 matching `Origin` and `X-Agentive-Request: 1`. Pairing has a bounded global limit
 of 1,000 unexpired challenges. Connection grants are normally immutable; reconnect to change
@@ -37,7 +37,7 @@ delegation to existing work grants. Google tokens are never returned.
 
 A reviewer cannot create a proposal because submission requires a live work claim.
 An agent cannot use generic approve, reject, or retry routes; it may queue only
-its own pending archive through the dedicated automatic-archive route. Scope separation only works if
+its own pending archive through the dedicated automatic-archive route. An explicitly opted-in interactive agent also has the restricted receipt-forward route below. Scope separation only works if
 the scheduled process cannot obtain a reviewer credential.
 
 ## Read sources
@@ -467,3 +467,62 @@ not infer missing permissions from an unknown result. `drive_content_access` is
 file owner restrictions or Workspace policy. Gmail sync success is not a Drive
 permission check. Reconnect only the affected account when required grants are
 absent; the current login flow requests `drive.readonly`.
+
+## Targeted receipts and interactive forwarding
+
+`GET /capabilities` reports `receipt_proposals:true` when targeted receipt intake
+is available, and `receipt_forwarding:true` only for a connection with
+`actions:forward_receipts`. Existing grants and ordinary cron pairings do not gain
+this permission. To enable it, create a separate agent pairing and select the
+receipt-forwarding checkbox in the hosted consent page. Keep that credential in
+a separate private config directory, unavailable to cron. This is delegated send
+authority: the agent must use it only after an explicit user request and receipt
+review; the server records that attestation, not independent proof of user intent.
+
+`POST /receipt-forwards` accepts `Idempotency-Key` and:
+
+```json
+{
+  "account_id": "ACCOUNT_UUID",
+  "gmail_id": "GMAIL_MESSAGE_ID",
+  "reason": "Verified vendor, charge date, amount, business purpose and no previous Ramp send.",
+  "repository_commit": "FULL_GIT_SHA",
+  "repository_path": "research/receipt-batch.json"
+}
+```
+
+Requires agent read/work/proposal scopes and the account grant. It reads the live
+message and full thread, records a missing source, and proposes the original
+receipt to the fixed server destination. Archived and previously processed mail
+are eligible without reopening triage claims. The stored ActionRequest uses a nil
+claim ID to identify targeted intake. This endpoint does not send or archive.
+Existing forwards (including successful or uncertain sends) block new proposals.
+An identical key/payload replays its original result; changed payloads conflict.
+
+After reviewing the full thread, an opted-in interactive connection may use
+`POST /actions/{id}/forward-receipt` with:
+
+```json
+{
+  "user_request": "User explicitly requested forwarding this verified receipt to Ramp.",
+  "reviewed_at": "2026-12-09T18:00:00Z",
+  "thread_message_ids": ["ALL_CURRENT_THREAD_MESSAGE_IDS"]
+}
+```
+
+It may queue a pending receipt proposal from another live connection belonging
+to the same owner, for a granted account. It cannot approve other action kinds,
+change recipients, or use generic approval/retry routes. The worker rechecks the
+grant, a review no older than 15 minutes, exact thread membership, source labels,
+and previous sends to the receipt destination. Agents must also search Sent mail
+for separate-thread duplicates and reconcile invoice identity before proposing.
+Forwarding includes the original RFC822 attachment, then labels and archives.
+Existing uncertain-send protections still apply: inspect the ledger and Sent
+mail; never create another proposal to retry an uncertain send.
+
+`scripts/receipt-forward.py propose --request request.json --key STABLE_KEY`
+uses the existing private agent config. For explicit sends use
+`scripts/receipt-forward.py --config-dir PRIVATE_INTERACTIVE_DIRECTORY send
+--action-id UUID --decision decision.json`. Save and reuse the exact decision on
+network errors; successful queueing is not proof of delivery. Read the action's
+execution receipt afterwards. Never use the plugin's reviewer credential.

@@ -10,6 +10,7 @@ pub(crate) mod events;
 mod google_errors;
 mod google_permissions;
 mod models;
+mod receipt_forwards;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -53,6 +54,11 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/work/claims/:id/complete", post(work::complete))
         .route("/actions", get(actions::list).post(actions::submit))
         .route("/actions/:id", get(actions::get))
+        .route("/receipt-forwards", post(receipt_forwards::propose))
+        .route(
+            "/actions/:id/forward-receipt",
+            post(receipt_forwards::queue),
+        )
         .route("/actions/:id/autoarchive", post(autoarchive::queue))
         .route("/actions/:id/approve", post(actions::approve))
         .route("/actions/:id/reject", post(actions::reject))
@@ -70,6 +76,8 @@ async fn capabilities(Extension(p): Extension<Principal>) -> Json<Capabilities> 
     Json(Capabilities {
         api_version: "1".into(),
         mode: "portal_connector".into(),
+        receipt_proposals: true,
+        receipt_forwarding: p.scopes.iter().any(|s| s == "actions:forward_receipts"),
         auto_archive: p.scopes.iter().any(|s| s == "actions:autoarchive"),
         scopes: p.scopes,
         account_ids: p.account_ids,

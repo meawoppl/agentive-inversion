@@ -153,6 +153,7 @@ async fn connector_database_contract() {
         admin: &str,
         account: Uuid,
         review: bool,
+        receipt_forwarding: bool,
     ) -> (String, String) {
         let (status, start) = call(
             app,
@@ -184,7 +185,7 @@ async fn connector_database_contract() {
             &format!("/api/v1/pairings/{id}/approve"),
             None,
             Some(admin),
-            json!({"account_ids":[account]}),
+            json!({"account_ids":[account],"receipt_forwarding":receipt_forwarding}),
             None,
         )
         .await;
@@ -205,8 +206,176 @@ async fn connector_database_contract() {
             grant["id"].as_str().unwrap().into(),
         )
     }
-    let (agent, agent_id) = pair(&app, &admin, account, false).await;
-    let (reviewer, _) = pair(&app, &admin, account, true).await;
+    let (agent, agent_id) = pair(&app, &admin, account, false, false).await;
+    let (reviewer, _) = pair(&app, &admin, account, true, false).await;
+
+    // A separate interactive connection must explicitly opt into real receipt sends.
+    let (receipt_token, receipt_cid) = pair(&app, &admin, account, false, true).await;
+    let (status, caps) = call(
+        &app,
+        "GET",
+        "/api/v1/capabilities",
+        Some(&agent),
+        None,
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(caps["receipt_forwarding"], false);
+    let (_, caps) = call(
+        &app,
+        "GET",
+        "/api/v1/capabilities",
+        Some(&receipt_token),
+        None,
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(caps["receipt_forwarding"], true);
+    assert!(!caps["scopes"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("actions:approve")));
+    let rp = Principal {
+        email: "owner@example.com".into(),
+        connection_id: Some(Uuid::parse_str(&receipt_cid).unwrap()),
+        account_ids: vec![account],
+        scopes: vec![
+            "sources:read".into(),
+            "work:write".into(),
+            "actions:propose".into(),
+            "actions:forward_receipts".into(),
+        ],
+    };
+    let input = shared_types::connector::ReceiptForwardRequest {
+        account_id: account,
+        gmail_id: "abcdef012345".into(),
+        reason: "Verified paid receipt; forward to Ramp".into(),
+        repository_commit: "c".repeat(40),
+        repository_path: "research/receipt-batch.json".into(),
+    };
+    let msg = crate::pollers::gmail_client::EmailMessage {
+        id: input.gmail_id.clone(),
+        thread_id: "receipt-thread".into(),
+        subject: "Receipt".into(),
+        from: "vendor@example.com".into(),
+        to: vec!["owner@example.com".into()],
+        cc: vec![],
+        snippet: "Paid".into(),
+        body_text: Some("Paid $1".into()),
+        body_html: None,
+        received_at: Some(chrono::Utc::now()),
+        history_id: None,
+        labels: vec![],
+        has_attachments: true,
+    };
+    let r = super::receipt_forwards::store(&state, &rp, &input, "receipt-targeted", &msg)
+        .await
+        .unwrap();
+    let same = super::receipt_forwards::store(&state, &rp, &input, "receipt-targeted", &msg)
+        .await
+        .unwrap();
+    assert_eq!(r.id, same.id);
+    let mut changed = input.clone();
+    changed.reason = "Different".into();
+    assert!(
+        super::receipt_forwards::store(&state, &rp, &changed, "receipt-targeted", &msg)
+            .await
+            .is_err()
+    );
+    assert!(
+        super::receipt_forwards::store(&state, &rp, &input, "receipt-duplicate", &msg)
+            .await
+            .is_err()
+    );
+    let mut wrong = input.clone();
+    wrong.account_id = other;
+    assert!(
+        super::receipt_forwards::store(&state, &rp, &wrong, "receipt-hidden", &msg)
+            .await
+            .is_err()
+    );
+    let mut c = pool.get().await.unwrap();
+    let imported = crate::db::emails::get_by_id(&mut c, r.email_id)
+        .await
+        .unwrap();
+    assert!(imported.archived_in_gmail);
+    let count: super::models::IdRow =
+        sql_query("SELECT id FROM connector_actions WHERE id=$1 AND status='proposed'")
+            .bind::<SqlUuid, _>(r.id)
+            .get_result(&mut c)
+            .await
+            .unwrap();
+    assert_eq!(count.id, r.id);
+    drop(c);
+    let path = format!("/api/v1/actions/{}/forward-receipt", r.id);
+    let receipt_decision = json!({"user_request":"Matt requested this exact receipt forwarded to Ramp in Portal","reviewed_at":chrono::Utc::now(),"thread_message_ids":[input.gmail_id]});
+    let (s, _) = call(
+        &app,
+        "POST",
+        &path,
+        Some(&agent),
+        None,
+        receipt_decision.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(
+        &app,
+        "POST",
+        &path,
+        Some(&reviewer),
+        None,
+        receipt_decision.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, queued) = call(
+        &app,
+        "POST",
+        &path,
+        Some(&receipt_token),
+        None,
+        receipt_decision.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{queued}");
+    assert_eq!(queued["status"], "queued");
+    let (s, _) = call(
+        &app,
+        "POST",
+        &path,
+        Some(&receipt_token),
+        None,
+        receipt_decision.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s,_)=call(&app,"POST",&path,Some(&receipt_token),None,json!({"user_request":"changed","reviewed_at":chrono::Utc::now(),"thread_message_ids":[input.gmail_id]}),None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    // Revocation after queuing is checked by the worker before touching Google.
+    let mut c = pool.get().await.unwrap();
+    sql_query("UPDATE connector_connections SET revoked_at=now() WHERE id=$1")
+        .bind::<SqlUuid, _>(Uuid::parse_str(&receipt_cid).unwrap())
+        .execute(&mut c)
+        .await
+        .unwrap();
+    drop(c);
+    super::actions::tick(&state).await.unwrap();
+    let mut c = pool.get().await.unwrap();
+    let cancelled = sql_query("SELECT * FROM connector_actions WHERE id=$1")
+        .bind::<SqlUuid, _>(r.id)
+        .get_result::<super::models::ActionRow>(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    drop(c);
     // Auto-archive has a separate, effect-limited grant and immutable decision.
     let auto_id = Uuid::new_v4();
     let auto_request = json!({"email_id":email,"claim_id":Uuid::new_v4(),"reason":"Archive test","repository_commit":"a".repeat(40),"repository_path":"triage/test.json","effect":{"type":"archive"}});
@@ -227,7 +396,7 @@ async fn connector_database_contract() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (foreign_agent, foreign_id) = pair(&app, &admin, other, false).await;
+    let (foreign_agent, foreign_id) = pair(&app, &admin, other, false, false).await;
     let (s, _) = call(
         &app,
         "POST",
@@ -1074,7 +1243,7 @@ async fn connector_database_contract() {
     // Exercise the actual upgrade, push, and live credential revocation boundary.
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
-    let (socket_token, socket_id) = pair(&app, &admin, account, false).await;
+    let (socket_token, socket_id) = pair(&app, &admin, account, false, false).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let live_app = app.clone();
@@ -1133,7 +1302,7 @@ async fn connector_database_contract() {
     .unwrap();
     server.abort();
     // Reconsideration and legacy coverage, with a fresh authorized connection.
-    let (audit_agent, audit_connection) = pair(&app, &admin, account, false).await;
+    let (audit_agent, audit_connection) = pair(&app, &admin, account, false, false).await;
     let legacy = Uuid::new_v4();
     let stale = Uuid::new_v4();
     let recent = Uuid::new_v4();

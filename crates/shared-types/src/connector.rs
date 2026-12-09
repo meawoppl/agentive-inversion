@@ -39,6 +39,8 @@ pub struct PairInfo {
 #[serde(deny_unknown_fields)]
 pub struct ApprovePair {
     pub account_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub receipt_forwarding: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ConnectionInfo {
@@ -69,6 +71,10 @@ pub struct Capabilities {
     pub drive_download: bool,
     #[serde(default)]
     pub auto_archive: bool,
+    #[serde(default)]
+    pub receipt_proposals: bool,
+    #[serde(default)]
+    pub receipt_forwarding: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Source {
@@ -228,6 +234,8 @@ pub struct ActionInfo {
     pub approved_by: Option<String>,
     #[serde(default)]
     pub auto_archive: Option<AutoArchiveRequest>,
+    #[serde(default)]
+    pub receipt_forward_approval: Option<ReceiptForwardApproval>,
     pub forward_to: Option<String>,
     pub receipt: Option<Receipt>,
     pub error: Option<String>,
@@ -308,4 +316,23 @@ mod thread_tests {
             serde_json::from_str(&serde_json::to_string(&page).unwrap()).unwrap();
         assert_eq!(restored, page);
     }
+}
+
+/// Targeted receipt intake does not acquire or complete inbox-triage claims.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptForwardRequest {
+    pub account_id: Uuid,
+    pub gmail_id: String,
+    pub reason: String,
+    pub repository_commit: String,
+    pub repository_path: String,
+}
+/// Explicit interactive authorization. Only separately opted-in connections may use it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptForwardApproval {
+    pub user_request: String,
+    pub reviewed_at: DateTime<Utc>,
+    pub thread_message_ids: Vec<String>,
 }

@@ -35,6 +35,7 @@ pub fn console(props: &ConsoleProps) -> Html {
     let data = use_state(Data::default);
     let error = use_state(|| None::<String>);
     let selected = use_state(Vec::<Uuid>::new);
+    let receipt_forwarding = use_state(|| false);
     let revision = use_state(|| 0u32);
     let busy = use_state(|| false);
     {
@@ -69,6 +70,7 @@ pub fn console(props: &ConsoleProps) -> Html {
         });
     }
     let approve = {
+        let receipt_forwarding = receipt_forwarding.clone();
         let data = data.clone();
         let selected = selected.clone();
         let error = error.clone();
@@ -81,6 +83,7 @@ pub fn console(props: &ConsoleProps) -> Html {
             let url = format!("/api/v1/pairings/{}/approve", pair.id);
             let input = ApprovePair {
                 account_ids: (*selected).clone(),
+                receipt_forwarding: *receipt_forwarding,
             };
             let error = error.clone();
             let revision = revision.clone();
@@ -121,8 +124,9 @@ pub fn console(props: &ConsoleProps) -> Html {
      <header class="connector-header"><div><p class="eyebrow">{"AGENTIVE CONNECTOR"}</p><h1>{"Your accounts. Your agents."}</h1><p>{"Google connections stay here. Project work and approvals live in Portal."}</p></div><button onclick={Callback::from(move |_|logout.emit(()))}>{"Sign out"}</button></header>
      <div class="connector-toolbar"><span>{&props.email}</span><button onclick={refresh}>{"Refresh status"}</button></div>
      if let Some(e)=&*error {<div role="alert" class="connector-error">{e}<button onclick={Callback::from(move |_|{SessionStorage::delete("agentive-pairing");if let Some(w)=web_sys::window(){let _=w.location().set_href("/");}})}>{"Dismiss pairing"}</button></div>}
-     if let Some(pair)=&data.pair {<section class="connector-card"><p class="eyebrow">{"CONNECTION REQUEST"}</p><h2>{&pair.name}</h2><p>{if pair.review{"This is a Portal REVIEW connection. It can approve or reject proposals for the selected accounts. Keep this credential out of scheduled-agent environments."}else{"This is an AGENT connection. It can read mail, calendars and Google Docs, claim work, save reply drafts, and propose actions. It can automatically archive clearly eligible messages with an agent-autoarchived label and an audit record. Sending, forwarding, spam reports, and calendar changes still require review. It can also export the shared legacy project records for migration."}}</p><p>{"Only approve a request you started. Select the accounts this connection may access:"}</p>
+     if let Some(pair)=&data.pair {<section class="connector-card"><p class="eyebrow">{"CONNECTION REQUEST"}</p><h2>{&pair.name}</h2><p>{if pair.review{"This is a Portal REVIEW connection. It can approve or reject proposals for the selected accounts. Keep this credential out of scheduled-agent environments."}else{"This is an AGENT connection. It can read mail, calendars and Google Docs, claim work, save reply drafts, and propose actions. It can automatically archive clearly eligible messages with an agent-autoarchived label and an audit record. Sending, spam reports, and calendar changes require review. Receipt forwarding also requires review unless you enable the separate permission below. It can also export the shared legacy project records for migration."}}</p><p>{"Only approve a request you started. Select the accounts this connection may access:"}</p>
       {for data.accounts.iter().map(|a|{let id=a.id;let s=selected.clone();let checked=s.contains(&id);html!{<label class="account-choice"><input type="checkbox" checked={checked} onchange={Callback::from(move |_|{let mut ids=(*s).clone();if ids.contains(&id){ids.retain(|x|*x!=id);}else{ids.push(id);}s.set(ids);})}/>{&a.email}</label>}})}
+      if !pair.review {<label class="account-choice"><input type="checkbox" checked={*receipt_forwarding} onchange={{let enabled=receipt_forwarding.clone();Callback::from(move |_|enabled.set(!*enabled))}}/>{"Allow this interactive agent connection to forward explicitly requested receipts to Ramp. Use a separate connection for cron; this permits real email sends."}</label>}
       <p class="muted">{"Expires after 90 days; revoke below at any time. Google tokens are never shared."}</p><button disabled={selected.is_empty()||*busy} onclick={approve}>{"Authorize connection"}</button>
      </section>}
      <section class="connector-card"><h2>{"Google accounts"}</h2><p>{"Mail sync continues independently of Portal sessions. To enable read-only Google Docs access for an existing account, use Connect or refresh and grant the added permission."}</p>{for data.accounts.iter().map(|a|html!{<article class="connector-row"><div><strong>{&a.email}</strong><p class="muted">{a.last_synced_at.map(|t|format!("Last synced {}",t.format("%Y-%m-%d %H:%M UTC"))).unwrap_or_else(||"Waiting for first sync".into())}</p></div><span>{if a.last_sync_error.is_some(){"Needs attention"}else{"Connected"}}</span></article>})}<button onclick={Callback::from(|_|{wasm_bindgen_futures::spawn_local(async{if let Ok(r)=Request::get("/api/auth/login").send().await{if let Ok(v)=r.json::<shared_types::LoginInitResponse>().await{if let Some(w)=web_sys::window(){let _=w.location().set_href(&v.auth_url);}}}});})}>{"Connect or refresh a Google account"}</button></section>

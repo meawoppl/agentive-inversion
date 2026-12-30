@@ -54,6 +54,10 @@ pub struct ConnectionInfo {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Capabilities {
+    #[serde(default)]
+    pub calendar_events_write: bool,
+    #[serde(default)]
+    pub calendar_write: bool,
     pub api_version: String,
     pub mode: String,
     pub scopes: Vec<String>,

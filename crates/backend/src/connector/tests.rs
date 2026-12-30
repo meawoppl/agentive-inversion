@@ -209,6 +209,118 @@ async fn connector_database_contract() {
     let (agent, agent_id) = pair(&app, &admin, account, false, false).await;
     let (reviewer, _) = pair(&app, &admin, account, true, false).await;
 
+    // Calendar writes require explicit owner opt-in, never inherited from proposal rights.
+    let calendar_body = json!({"account_id":account,"calendar_id":"primary","summary":"Private appointment","start":"2099-01-08T17:00:00Z","end":"2099-01-08T19:00:00Z","reason":"User requested"});
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/api/v1/calendar/event",
+        Some(&agent),
+        None,
+        calendar_body.clone(),
+        Some("cal-1"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let permission = format!("/api/v1/connections/{agent_id}/calendar-permission");
+    let (s, _) = call(
+        &app,
+        "POST",
+        &permission,
+        Some(&agent),
+        None,
+        json!({"enabled":true}),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, grant) = call(
+        &app,
+        "POST",
+        &permission,
+        None,
+        Some(&admin),
+        json!({"enabled":true}),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{grant}");
+    assert!(grant["scopes"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("calendar:write")));
+    let mut hidden_calendar = calendar_body.clone();
+    hidden_calendar["account_id"] = json!(other);
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/api/v1/calendar/event",
+        Some(&agent),
+        None,
+        hidden_calendar,
+        Some("cal-2"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    for endpoint in ["calendars", "event"] {
+        let (s, _) = call(
+            &app,
+            "GET",
+            &format!(
+                "/api/v1/calendar/{endpoint}?account_id={other}&calendar_id=primary&event_id=abc"
+            ),
+            Some(&agent),
+            None,
+            json!(null),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    // Replay returns the durable receipt, even if its original date is now in the past.
+    let mut c = pool.get().await.unwrap();
+    let body: super::calendar::Write = serde_json::from_value(calendar_body.clone()).unwrap();
+    sql_query("INSERT INTO connector_calendar_operations(connection_id,request_key,account_id,request_hash,request_json,status,result_json) VALUES($1,'cal-replay',$2,$3,$4,'succeeded',$5)")
+        .bind::<SqlUuid,_>(Uuid::parse_str(&agent_id).unwrap()).bind::<SqlUuid,_>(account)
+        .bind::<Text,_>(hash(&serde_json::to_string(&body).unwrap())).bind::<Text,_>(serde_json::to_string(&body).unwrap()).bind::<Text,_>(json!({"status":"succeeded","event":{"id":"stable"}}).to_string()).execute(&mut c).await.unwrap();
+    drop(c);
+    let (s, replayed) = call(
+        &app,
+        "POST",
+        "/api/v1/calendar/event",
+        Some(&agent),
+        None,
+        calendar_body.clone(),
+        Some("cal-replay"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(replayed["event"]["id"], "stable");
+    let mut changed = calendar_body;
+    changed["summary"] = json!("Changed");
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/api/v1/calendar/event",
+        Some(&agent),
+        None,
+        changed,
+        Some("cal-replay"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(
+        &app,
+        "POST",
+        &permission,
+        None,
+        Some(&admin),
+        json!({"enabled":false}),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
     // A separate interactive connection must explicitly opt into real receipt sends.
     let (receipt_token, receipt_cid) = pair(&app, &admin, account, false, true).await;
     let (status, caps) = call(

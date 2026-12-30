@@ -275,3 +275,23 @@ pub async fn revoke(
         .bind::<SqlUuid,_>(id).execute(&mut c).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
+
+/// Browser-owner opt-in for an existing interactive connection; agents cannot grant it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarPermission {
+    pub enabled: bool,
+}
+pub async fn calendar_permission(
+    State(state): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<CalendarPermission>,
+) -> ApiResult<Json<ConnectionInfo>> {
+    p.admin()?;
+    let mut c = state.pool.get().await?;
+    let row=sql_query("UPDATE connector_connections SET scopes=array_remove(scopes,'calendar:write') || CASE WHEN $3 THEN ARRAY['calendar:write'] ELSE ARRAY[]::text[] END WHERE id=$1 AND owner_email=$2 AND revoked_at IS NULL AND expires_at>now() AND NOT ('actions:approve'=ANY(scopes)) RETURNING *")
+        .bind::<SqlUuid,_>(id).bind::<Text,_>(&p.email).bind::<diesel::sql_types::Bool,_>(input.enabled)
+        .get_result::<ConnectionRow>(&mut c).await.optional()?.ok_or_else(||ApiError::Forbidden("Only your active agent connections can receive calendar permission".into()))?;
+    Ok(Json(row.into()))
+}

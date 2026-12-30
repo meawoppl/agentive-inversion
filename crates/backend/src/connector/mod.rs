@@ -2,6 +2,7 @@
 mod actions;
 mod auth;
 mod autoarchive;
+mod calendar;
 pub(crate) mod documents;
 mod drafts;
 pub(crate) mod drive;
@@ -39,6 +40,12 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/connections", get(auth::connections))
         .route("/connections/:id/revoke", post(auth::revoke))
         .route("/calendar/events", get(calendar_events))
+        .route("/calendar/calendars", get(calendar::list))
+        .route("/calendar/event", get(calendar::get).post(calendar::write))
+        .route(
+            "/connections/:id/calendar-permission",
+            post(auth::calendar_permission),
+        )
         .route("/documents/:id", get(documents::get))
         .route("/drive/files", get(drive::list))
         .route("/drive/files/:id/content", get(drive_content::get))
@@ -77,6 +84,8 @@ async fn capabilities(Extension(p): Extension<Principal>) -> Json<Capabilities> 
         api_version: "1".into(),
         mode: "portal_connector".into(),
         receipt_proposals: true,
+        calendar_events_write: true,
+        calendar_write: p.scopes.iter().any(|s| s == "calendar:write"),
         receipt_forwarding: p.scopes.iter().any(|s| s == "actions:forward_receipts"),
         auto_archive: p.scopes.iter().any(|s| s == "actions:autoarchive"),
         scopes: p.scopes,
